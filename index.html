@@ -474,8 +474,9 @@ tr.tot td{background:#2E9AB3;color:white;padding:6px 8px;font-size:12px;font-wei
 <div class="card">
   <div class="sec-label">Eventos cotizados</div>
   <p style="font-size:10.5px;color:#555;margin-bottom:10px">
-    Las cotizaciones por fecha. Las que ya pasaron sin confirmarse no se muestran,
-    y las realizadas hace más de 4 días pasan a Finalizados.</p>
+    Las cotizaciones por fecha. Las que ya pasaron sin confirmarse están en
+    "Pasadas sin confirmar", y las realizadas hace más de 4 días pasan a Finalizados.
+    "Todas" muestra cada cotización vigente que no esté oculta.</p>
 
   <div class="g3" style="margin-bottom:9px">
     <div><label>Mostrar</label>
@@ -487,7 +488,9 @@ tr.tot td{background:#2E9AB3;color:white;padding:6px 8px;font-size:12px;font-wei
     <div><label>Listado</label>
       <select id="vzGrupo" onchange="cargarVisualizador()">
         <option value="visualizador">Próximos y sin fecha</option>
+        <option value="vencidas">Pasadas sin confirmar</option>
         <option value="finalizados">Finalizados</option>
+        <option value="todas">Todas (sin las ocultas)</option>
         <option value="ocultas">Ocultas</option>
       </select></div>
     <div style="display:flex;align-items:end">
@@ -1408,7 +1411,10 @@ async function abrirCotizacion(id, sePuedeAbrir){
     // sobrescribe ESTA cotizacion y no crea una suelta.
     setTimeout(()=>{
       currentCotizacionId=data.cotizacion_id||null;
-      if(data.client_uuid)currentClientUuid=data.client_uuid;
+      // Siempre se reemplaza la identidad: si la cotización no trae client_uuid
+      // (las viejas), se le da uno nuevo. Antes se conservaba el de la que
+      // estaba abierta, y al guardar se pisaba esa otra cotización (caso #455).
+      currentClientUuid=data.client_uuid||newClientUuid();
       const b=document.getElementById('novaCargar'); if(b)b.remove();
       setSyncStatus('Cotización #'+id+' abierta desde el sistema','#2E9AB3');
     },700);
@@ -3182,6 +3188,11 @@ function vzPintar(filas,desdeCache,fechaCache){
   // Una versión anterior es el mismo evento que su versión nueva: aquí solo
   // cuenta la última (las anteriores se ven en "Cargar cotización").
   f=f.filter(r=>!r.reemplazada_por);
+  // "Pasadas sin confirmar" y "Todas" leen v_eventos_cotizados (todos los
+  // grupos) y se recortan aquí. Lo oculto queda fuera de las dos.
+  const grupoVz=($('vzGrupo')||{}).value;
+  if(grupoVz==='vencidas')f=f.filter(r=>!r.oculto&&r.grupo==='vencido_sin_confirmar');
+  if(grupoVz==='todas')f=f.filter(r=>!r.oculto);
   const autor=($('vzAutor')||{}).value;
   if(autor)f=f.filter(r=>String(r.creado_por||'')===autor);
   if(filtro==='confirmados')f=f.filter(r=>r.confirmado);
@@ -3329,7 +3340,8 @@ function vzRepintar(){ if(_vzUltimas)vzPintar(_vzUltimas,_vzDesdeCache,_vzUltima
 
 async function cargarVisualizador(forzar){
   const est=$('vzEstado'), cont=$('vzLista');
-  const vista={finalizados:'v_eventos_finalizados',ocultas:'v_eventos_ocultos'}[$('vzGrupo').value]
+  const vista={finalizados:'v_eventos_finalizados',ocultas:'v_eventos_ocultos',
+              vencidas:'v_eventos_cotizados',todas:'v_eventos_cotizados'}[$('vzGrupo').value]
               ||'v_visualizador_eventos';
 
   if(!identidadCacheada()){
@@ -3649,8 +3661,13 @@ async function guardarEnSistema(){
   try{
     let res=await enviarPayload(payload);
     // Solo el guardado de ESTA cotización actualiza su id (el flush de la cola no).
-    if(res&&res.cotizacion_id&&payload.client_uuid===currentClientUuid)currentCotizacionId=res.cotizacion_id;
+    const esLaAbierta=payload.client_uuid===currentClientUuid;
+    if(res&&res.cotizacion_id&&esLaAbierta)currentCotizacionId=res.cotizacion_id;
     catAplicarRespuesta(payload,res);
+    // Si la base no quiso reemplazar otra cotización (migración 023) le da a
+    // esta un client_uuid propio: se adopta para que el próximo guardado
+    // versione esta y no vuelva a chocar con la otra.
+    if(res&&res.client_uuid&&esLaAbierta)currentClientUuid=res.client_uuid;
     setSyncStatus('☁️ Guardado en el sistema — '+new Date().toLocaleTimeString(),'#2E9AB3');
     try{_marcarBorradorGuardado();}catch(e){}
     await flushPendingQueue();
@@ -3693,10 +3710,12 @@ async function flushPendingQueue(){
       // Cada entrada de la cola lleva su propia identidad dentro del payload.
       // Solo se refleja de vuelta si resulta ser la cotización abierta ahora;
       // si no, escribirla pisaría la identidad del documento en pantalla.
-      if(res&&res.cotizacion_id&&entry.payload&&entry.payload.client_uuid===currentClientUuid){
+      const esLaAbierta=!!(entry.payload&&entry.payload.client_uuid===currentClientUuid);
+      if(res&&res.cotizacion_id&&esLaAbierta){
         currentCotizacionId=res.cotizacion_id;
       }
       catAplicarRespuesta(entry.payload,res);
+      if(res&&res.client_uuid&&esLaAbierta)currentClientUuid=res.client_uuid;
     }catch(e){remaining.push(entry);}
   }
   setPendingQueue(remaining);
